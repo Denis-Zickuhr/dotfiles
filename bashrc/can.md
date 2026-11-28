@@ -30,7 +30,9 @@ The docker group also needs a reachable docker daemon.
 
 ```bash
 can                 # pick a group, then what to clean (interactive)
-can docker          # jump straight into a group (docker, system, files)
+can docker          # jump straight into a group (docker, system, files, dupes)
+can dupes           # find identical files in the current folder
+can dupes ~/Fotos   # ...or in another one
 can status          # show what is reclaimable, change nothing
 can files status    # same, for one group
 can -y              # clean the safe defaults of every group, no questions
@@ -59,6 +61,7 @@ Keys in the checklist: `↑/↓` or `j/k` move, `space` toggles, `a` toggles all
 | system | User cache (`~/.cache`) | |
 | system | apt cache (uses `sudo`) | |
 | files | The 50 biggest files under `~` (default: over 100M, never inside `.git`) | |
+| dupes | Identical copies of a file in a folder and its subfolders `!` | yes |
 
 Items marked `!` are destructive: they start unticked and ask for a
 confirmation before running (unless you pass `-y`).
@@ -66,6 +69,16 @@ confirmation before running (unless you pass `-y`).
 **files** is manual by design: every file is its own item, unticked, and
 `-y` / `-a` never delete them. Change the size threshold with
 `CAN_LARGE_MIN=500M can files`.
+
+**dupes** looks in the current folder (or `can dupes <dir>`) and its
+subfolders. Files are grouped by size, and files of the same size are compared
+byte by byte (`cmp`), so only truly identical files count. In each set of
+identical files the one with the **shortest name** is kept (ties: shortest
+path, then alphabetical) and the others are listed, ticked, as
+`copy  = kept`. Before each delete the kept file is compared again, so nothing
+goes if it changed since the scan. Empty files, hard links and `.git` folders
+are skipped. Like files, `-y` / `-a` never delete them, and `can status` /
+`can -y` without a group skip dupes entirely (it only scans when you ask).
 
 ## The counter
 

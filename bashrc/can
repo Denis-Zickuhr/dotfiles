@@ -2,8 +2,9 @@
 # can - a tiny cleaner for junk data
 # Source it from ~/.bashrc; it exposes a single `can` function.
 #
-#   can                 pick a group (docker, system, files), then what to clean
+#   can                 pick a group (docker, system, files, dupes), then what to clean
 #   can docker          jump straight into a group
+#   can dupes [dir]     find identical files in dir (default: current folder)
 #   can status          show what is reclaimable, change nothing
 #   can -y              clean the safe defaults of every group, no questions
 #   can -y -a           clean everything, including destructive items
@@ -11,10 +12,12 @@
 #
 # Needs bash 4.3+ (namerefs). Docker group needs a reachable docker daemon.
 
-CAN_VERSION="2.1.0"
+CAN_VERSION="2.2.0"
 
 # ─── Registry ─────────────────────────────────────────────────────────────────
-# Groups: id|Label|short description (shown in the first menu)
+# Groups: id|Label|short description (shown in the first menu)[|only-when-named]
+#   only-when-named = 1 keeps the group out of `can status` / `can -y` (it only
+#   runs when named or picked from the menu)
 #
 # Each group is an array `__can_<group>_tools`, one line per tool:
 #     id|label|on-by-default|destructive|mode
@@ -36,6 +39,7 @@ __can_groups=(
     "docker|Docker|containers, images, volumes, build cache"
     "system|System|trash, old tmp files, caches"
     "files|Files|your biggest files, you pick what goes"
+    "dupes|Duplicates|identical files in the current folder|1"
 )
 
 __can_docker_tools=(
@@ -56,9 +60,10 @@ __can_system_tools=(
 )
 
 __can_files_tools=()      # one "manual" tool per file, built by __can_files_load
+__can_dupes_tools=()      # one "manual" tool per duplicate, built by __can_dupes_load
 
 declare -gA CAN_COUNT CAN_SIZE CAN_BYTES CAN_LABEL CAN_NOTE
-declare -ga CAN_LARGE_PATH CAN_LARGE_BYTES
+declare -ga CAN_LARGE_PATH CAN_LARGE_BYTES CAN_DUPE_PATH CAN_DUPE_KEEP CAN_DUPE_BYTES
 
 # ─── Shared helpers ───────────────────────────────────────────────────────────
 
@@ -301,6 +306,132 @@ __can_files_extra() {
     printf '\n'
 }
 
+# ─── Group: dupes ─────────────────────────────────────────────────────────────
+# Finds identical files in a folder (the current one, or `can dupes <dir>`).
+# Files are grouped by size; files of the same size are compared byte by byte
+# (cmp). In each set of identical files the one with the shortest name is kept
+# and the others become "manual" tools, ticked, to be deleted.
+
+__can_dupes_dir() {
+    local d=${__can_dupes_arg:-$PWD}
+    (cd -- "$d" 2>/dev/null && pwd) || echo "$d"
+}
+
+__can_dupes_check() {
+    local d; d=$(__can_dupes_dir)
+    if [ ! -d "$d" ] || [ ! -r "$d" ]; then
+        echo "can: '$d' is not a readable directory" >&2
+        return 1
+    fi
+}
+
+__can_dupes_sub() {
+    local tilde='~' d; d=$(__can_dupes_dir)
+    echo "in ${d/#$HOME/$tilde} · keeps the shortest name of each set"
+}
+
+# __can_dupes_set <size> <file>...  — split same-size files into sets of
+# identical ones, and record every copy but the keeper as a duplicate
+__can_dupes_set() {
+    local size=$1; shift
+    local -a files=("$@") reps=() in=() m=() sorted=()
+    local i k f b found keep
+
+    for i in "${!files[@]}"; do
+        found=
+        for k in "${!reps[@]}"; do
+            if cmp -s -- "${reps[k]}" "${files[i]}"; then found=$k; break; fi
+        done
+        if [ -z "$found" ]; then
+            reps+=("${files[i]}")
+            found=$(( ${#reps[@]} - 1 ))
+        fi
+        in[i]=$found
+    done
+
+    for k in "${!reps[@]}"; do
+        m=()
+        for i in "${!files[@]}"; do [ "${in[i]}" = "$k" ] && m+=("${files[i]}"); done
+        (( ${#m[@]} > 1 )) || continue
+
+        # Shortest file name first, then shortest path, then alphabetical
+        mapfile -d '' sorted < <(
+            for f in "${m[@]}"; do b=${f##*/}; printf '%06d\t%06d\t%s\0' "${#b}" "${#f}" "$f"; done \
+                | sort -z | cut -z -f3-)
+        keep=${sorted[0]}
+        CAN_DUPES_SETS=$((CAN_DUPES_SETS + 1))
+        for f in "${sorted[@]:1}"; do
+            [ "$f" -ef "$keep" ] && continue      # hard link: deleting frees nothing
+            CAN_DUPE_PATH+=("$f")
+            CAN_DUPE_KEEP+=("$keep")
+            CAN_DUPE_BYTES+=("$size")
+        done
+    done
+}
+
+__can_dupes_load() {
+    CAN_COUNT=()
+    CAN_SIZE=()
+    CAN_BYTES=()
+    CAN_LABEL=()
+    CAN_DUPE_PATH=()
+    CAN_DUPE_KEEP=()
+    CAN_DUPE_BYTES=()
+    __can_dupes_tools=()
+    CAN_DUPES_SETS=0
+    CAN_DUPES_B=0
+
+    local dir pre sz p prev= i rel keep
+    local -a same=()
+    dir=$(__can_dupes_dir)
+    pre="${dir%/}/"
+
+    # size<TAB>path, NUL separated, sorted by size; empty files are skipped
+    while IFS=$'\t' read -r -d '' sz p; do
+        if [ "$sz" != "$prev" ]; then
+            (( ${#same[@]} > 1 )) && __can_dupes_set "$prev" "${same[@]}"
+            same=()
+            prev=$sz
+        fi
+        same+=("$p")
+    done < <(find "$dir" -xdev -type f -size +0 -not -path '*/.git/*' \
+                -printf '%s\t%p\0' 2>/dev/null | sort -zn)
+    (( ${#same[@]} > 1 )) && __can_dupes_set "$prev" "${same[@]}"
+
+    for i in "${!CAN_DUPE_PATH[@]}"; do
+        rel=${CAN_DUPE_PATH[i]#"$pre"}
+        keep=${CAN_DUPE_KEEP[i]#"$pre"}
+        # same folder: show only the kept file's name
+        [ "${rel%/*}" = "${keep%/*}" ] && keep=${keep##*/}
+        CAN_BYTES[d$i]=${CAN_DUPE_BYTES[i]}
+        CAN_SIZE[d$i]=$(__can_hsize "${CAN_DUPE_BYTES[i]}")
+        rel=${rel//$'\n'/?}; keep=${keep//$'\n'/?}   # keep the list on one line
+        CAN_LABEL[d$i]="$rel  = $keep"
+        CAN_DUPES_B=$((CAN_DUPES_B + CAN_DUPE_BYTES[i]))
+        __can_dupes_tools+=("d$i||1|1|manual")
+    done
+}
+
+__can_dupes_run() {
+    local i=${1#d} f keep
+    f=${CAN_DUPE_PATH[i]}
+    keep=${CAN_DUPE_KEEP[i]}
+    # Check again right before deleting: the kept copy must still be there and identical
+    [ -f "$keep" ] || { echo "kept copy is gone, skipped"; return 1; }
+    [ "$f" -ef "$keep" ] && { echo "same file as the kept copy, skipped"; return 1; }
+    cmp -s -- "$keep" "$f" || { echo "changed since the scan, skipped"; return 1; }
+    rm -f -- "$f" || return 1
+    echo "can:freed=${CAN_BYTES[$1]}"
+}
+
+__can_dupes_extra() {
+    local n=${#CAN_DUPE_PATH[@]}
+    (( n > 0 )) || return 0
+    printf '  %s%d duplicate(s) in %d set(s), %s reclaimable%s\n' "$CAN_DIM" "$n" \
+        "$CAN_DUPES_SETS" "$(__can_hsize "$CAN_DUPES_B")" "$CAN_RST"
+    printf '  %s"a  = b": a is deleted, b (shortest name) is kept%s\n\n' "$CAN_DIM" "$CAN_RST"
+}
+
 # ─── UI helpers ───────────────────────────────────────────────────────────────
 
 __can_colors() {
@@ -369,6 +500,7 @@ __can_help() {
     can docker                Jump straight into the docker group.
     can system                Jump straight into the system group.
     can files                 Jump straight into the files group.
+    can dupes [dir]           Find identical files in dir (default: current folder).
     can -y | --yes            Clean the safe defaults of every group, no questions.
     can -y -a | --all         Clean everything, destructive items included.
 
@@ -384,6 +516,10 @@ __can_help() {
     system                    Trash, old /tmp files, npm cache, ~/.cache, apt cache.
     files                     The 50 biggest files under ~, listed with their sizes.
                               You pick which ones to delete; -y never touches them.
+    dupes                     Identical files (same size, then same bytes) in a folder
+                              and its subfolders. The copy with the shortest name is
+                              kept; the others are listed, ticked, to delete.
+                              Only runs when named: status and -y skip it.
 
   In interactive mode:
     up/down or j/k  move      space  toggle     a  toggle all
@@ -658,12 +794,29 @@ __can_group() {
 # ─── Entry point ──────────────────────────────────────────────────────────────
 
 can() {
-    local yes=0 all=0 status=0 arg g rc=0 line
-    local -a groups=() ids=()
+    local yes=0 all=0 status=0 arg g rc=0 line prev=
+    local __can_dupes_arg=            # folder for the dupes group (read by __can_dupes_dir)
+    local -a groups=() ids=() auto=()
+    local gid glabel gdesc gonly
 
-    for line in "${__can_groups[@]}"; do ids+=("${line%%|*}"); done
+    for line in "${__can_groups[@]}"; do
+        IFS='|' read -r gid glabel gdesc gonly <<<"$line"
+        ids+=("$gid")
+        [ "$gonly" = 1 ] || auto+=("$gid")
+    done
 
     for arg in "$@"; do
+        # `can dupes <dir>`: a folder right after dupes is where to look
+        if [ "$prev" = dupes ] && [ -d "$arg" ]; then
+            __can_dupes_arg=$arg
+            prev=
+            continue
+        fi
+        if [ "$prev" = dupes ] && [[ "$arg" == */* ]]; then
+            echo "can: '$arg' is not a directory" >&2
+            return 1
+        fi
+        prev=$arg
         case "$arg" in
             status|ls)      status=1 ;;
             -y|--yes)       yes=1 ;;
@@ -682,16 +835,15 @@ can() {
 
     if [ ${#groups[@]} -eq 0 ]; then
         if [ $status -eq 1 ] || [ $yes -eq 1 ]; then
-            groups=("${ids[@]}")
+            groups=("${auto[@]}")
         else
             if [ ! -t 0 ] || [ ! -t 1 ]; then
                 echo "can: interactive mode needs a terminal (use 'can -y' or 'can status')" >&2
                 return 1
             fi
             local -a items=()
-            local gid glabel gdesc
             for line in "${__can_groups[@]}"; do
-                IFS='|' read -r gid glabel gdesc <<<"$line"
+                IFS='|' read -r gid glabel gdesc gonly <<<"$line"
                 items+=("$gid|$glabel|0|0|run")
                 CAN_NOTE[$gid]=$gdesc
             done
@@ -707,5 +859,15 @@ can() {
     return $rc
 }
 
-# Tab completion
-complete -W "docker system files status stats help version -y --yes -a --all" can
+# Tab completion (folders after `dupes`)
+__can_complete() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD - 1]}
+    if [ "$prev" = dupes ]; then
+        compopt -o filenames 2>/dev/null
+        mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+        mapfile -t -O "${#COMPREPLY[@]}" COMPREPLY < <(compgen -W "status" -- "$cur")
+        return 0
+    fi
+    mapfile -t COMPREPLY < <(compgen -W "docker system files dupes status stats help version -y --yes -a --all" -- "$cur")
+}
+complete -F __can_complete can
