@@ -9,6 +9,8 @@ SCRIPT_CONTENT=$(cat <<'EOF'
 
     CONF="${XDG_CONFIG_HOME:-$HOME/.config}/git-extension/check"
     STEPS_FILE="$CONF/steps"
+    CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/git-extension/check"
+    NOCACHE=""
     US=$'\x1f'
 
     # Steps that can be wrapped. SCOPE decides which files each one checks.
@@ -43,17 +45,20 @@ SCRIPT_CONTENT=$(cat <<'EOF'
         echo "  git check import <file|url|-> [--repo] [--force] [-y]"
         echo "  git check import -p              Add checks from the YAML in your clipboard"
         echo "  git check at [step=state ...]    Pick the steps that run checks first"
+        echo "  git check cache [clear [--all]]  Show or clear the pass cache"
         echo ""
         echo -e "${YELLOW}Run options:${NC}"
         echo "  -s, --staged           Staged files only"
         echo "  -b, --branch           Files in commits not yet on the upstream"
         echo "  -n, --name <check>     Run only this check"
+        echo "      --no-cache         Ignore the cache for this run (or set GIT_CHECK_NO_CACHE=1)"
         echo ""
         echo -e "${YELLOW}Add options:${NC}"
         echo "  -n, --name <name>      Check name"
         echo "  -c, --cmd <command>    Command, with {{placeholders}}"
         echo "  -m, --match <globs>    Only files matching these globs (e.g. '*.php')"
         echo "  -d, --dir <subdir>     Only files under this folder; command runs there"
+        echo "      --no-cache         Never skip this check, even if the file did not change"
         echo "      --repo             Save in <repo>/.git.extension/check.yml (versionable)"
         echo ""
         echo -e "${YELLOW}Steps (git check at):${NC}"
@@ -128,8 +133,9 @@ AWKEOF
             else if (k == "run") run = v
             else if (k == "match") mt = v
             else if (k == "dir") dir = v
+            else if (k == "cache") ch = v
         }
-        function flush() { if (inrec) print name "\037" run "\037" mt "\037" dir; inrec = 0; name = run = mt = dir = "" }
+        function flush() { if (inrec) print name "\037" run "\037" mt "\037" dir "\037" ch; inrec = 0; name = run = mt = dir = ch = "" }
         function endblock() { if (inblk) { assign(bkey, bval); inblk = 0 } }
         function addline(txt,   i) {
             if (!started) { bval = txt; started = 1; pend = 0; return }
@@ -169,20 +175,23 @@ AWKEOF
         END { endblock(); flush() }' "$1"
     }
 
+    # cache: true unless the check says false/no/off/0
+    cache_flag() { case "${1,,}" in false|no|off|0) echo 0 ;; *) echo 1 ;; esac; }
+
     load_checks() {
-        C_NAME=(); C_RUN=(); C_MATCH=(); C_DIR=(); C_SRC=(); C_FILE=()
-        local src f n r m d seen=" "
+        C_NAME=(); C_RUN=(); C_MATCH=(); C_DIR=(); C_SRC=(); C_FILE=(); C_CACHE=()
+        local src f n r m d c seen=" "
         for src in repo user; do
             if [ "$src" = repo ]; then f=$(repo_file); else f=$(user_file); fi
             [ -f "$f" ] || continue
-            while IFS="$US" read -r n r m d; do
+            while IFS="$US" read -r n r m d c; do
                 [ -z "$r" ] && continue
                 r=${r//$'\x1e'/$'\n'}
                 [ -z "$n" ] && n="check$(( ${#C_NAME[@]} + 1 ))"
                 case "$seen" in *" $n "*) continue ;; esac
                 seen+="$n "
                 d=${d#./}; d=${d%/}
-                C_NAME+=("$n"); C_RUN+=("$r"); C_MATCH+=("$m"); C_DIR+=("$d"); C_SRC+=("$src"); C_FILE+=("$f")
+                C_NAME+=("$n"); C_RUN+=("$r"); C_MATCH+=("$m"); C_DIR+=("$d"); C_SRC+=("$src"); C_FILE+=("$f"); C_CACHE+=("$(cache_flag "$c")")
             done < <(parse_yaml "$f")
         done
     }
@@ -406,9 +415,74 @@ AWKEOF
         return 1
     }
 
+    # ---------- cache ----------
+    # A passing run is remembered by the hash of the file content. Failures are never cached.
+    # Layout: <cache>/<repo>/<check>/<hash of command+dir>/<path with / as %> = content hash
+
+    pick_hasher() {
+        if command -v xxhsum > /dev/null 2>&1; then HASHER=xxh
+        elif command -v md5sum > /dev/null 2>&1; then HASHER=md5sum
+        elif command -v md5 > /dev/null 2>&1; then HASHER=md5
+        else HASHER=""; fi
+    }
+
+    hash_stdin() {
+        local h
+        case "$HASHER" in
+            xxh)    h=$(xxhsum -H1) ;;
+            md5sum) h=$(md5sum) ;;
+            md5)    h=$(md5 -q) ;;
+            *)      return 1 ;;
+        esac
+        printf '%s' "${h%% *}"
+    }
+
+    cache_slug() { echo "${1//[^A-Za-z0-9._-]/_}"; }
+
+    # Sets CDIR for check $1, dropping entries made with an older command. Fails if caching is off.
+    cache_dir() {
+        local i=$1 rh base
+        [ "${C_CACHE[i]}" = 0 ] && return 1
+        [ -n "$NOCACHE$GIT_CHECK_NO_CACHE" ] && return 1
+        [ -n "$HASHER" ] || return 1
+        rh=$(printf '%s\0%s' "${C_RUN[i]}" "${C_DIR[i]}" | hash_stdin) || return 1
+        base="$CACHE_ROOT/$(cache_slug "$(repo_key)")/$(cache_slug "${C_NAME[i]}")"
+        CDIR="$base/$rh"
+        if [ ! -d "$CDIR" ]; then
+            [ -d "$base" ] && rm -rf -- "$base"
+            mkdir -p "$CDIR" 2>/dev/null || return 1
+        fi
+        return 0
+    }
+
+    cache_hit() {  # entry hash
+        local stored
+        [ -n "$2" ] && [ -f "$1" ] && read -r stored < "$1" && [ "$stored" = "$2" ]
+    }
+
+    cmd_cache() {
+        need_repo
+        pick_hasher
+        local dir="$CACHE_ROOT/$(cache_slug "$(repo_key)")"
+        case "$1" in
+            clear)
+                if [ "$2" = "--all" ]; then dir=$CACHE_ROOT; fi
+                if [ -d "$dir" ]; then rm -rf -- "$dir"; fi
+                echo -e "${GREEN}✓ Cache cleared${NC} ${GRAY}($dir)${NC}" ;;
+            ""|show)
+                local n=0
+                [ -d "$dir" ] && n=$(find "$dir" -type f | wc -l)
+                echo -e "${CYAN}Cache${NC} ${GRAY}$dir${NC}"
+                echo -e "  ${n} remembered pass(es), hash: ${HASHER:-none (cache disabled)}"
+                echo -e "  ${GRAY}git check cache clear [--all]${NC}" ;;
+            *) die "Unknown cache command: $1" ;;
+        esac
+    }
+
     # Uses FILES and the C_* arrays. Returns 1 if any run failed.
     run_checks() {
-        local i f rel sel wd cmd label rc passed=0 failed=0 list
+        local i f j rel wd cmd rc passed=0 failed=0 cached=0 list h ent use hs hh key
+        pick_hasher
         for i in "${!C_NAME[@]}"; do
             [ -n "$ONLY" ] && [ "${C_NAME[i]}" != "$ONLY" ] && continue
             local dir=${C_DIR[i]}
@@ -425,28 +499,64 @@ AWKEOF
             done
             [ ${#sel[@]} -eq 0 ] && continue
             wd=$ROOT${dir:+/$dir}
+            use=""; cache_dir "$i" && use=1
 
             if [[ ${C_RUN[i]} == *'{{file}}'* || ${C_RUN[i]} == *'{{path}}'* || ${C_RUN[i]} == *'{{abs}}'* \
                 || ${C_RUN[i]} == *'{{name}}'* || ${C_RUN[i]} == *'{{dirname}}'* ]]; then
                 for j in "${!sel[@]}"; do
+                    h=""; ent=""
+                    if [ -n "$use" ]; then
+                        h=$(hash_stdin < "${sel[j]}" 2>/dev/null)
+                        ent="$CDIR/${sel[j]//\//%}"
+                        if cache_hit "$ent" "$h"; then
+                            echo -e "${GREEN}✓ ${C_NAME[i]}${NC} ${GRAY}${rels[j]} (cached)${NC}"
+                            passed=$((passed+1)); cached=$((cached+1)); continue
+                        fi
+                    fi
                     cmd=$(render "${C_RUN[i]}" "${sel[j]}" "${rels[j]}" "")
                     echo -e "${CYAN}▶ ${C_NAME[i]}${NC} ${GRAY}${rels[j]}${NC}"
                     ( cd "$wd" && bash -c "$cmd" ); rc=$?
-                    if [ $rc -eq 0 ]; then passed=$((passed+1)); else failed=$((failed+1)); echo -e "${RED}✗ ${C_NAME[i]} failed${NC} ${GRAY}${rels[j]} (exit $rc)${NC}"; fi
+                    if [ $rc -eq 0 ]; then
+                        passed=$((passed+1))
+                        [ -n "$h" ] && printf '%s\n' "$h" > "$ent" 2>/dev/null
+                    else
+                        failed=$((failed+1)); echo -e "${RED}✗ ${C_NAME[i]} failed${NC} ${GRAY}${rels[j]} (exit $rc)${NC}"
+                    fi
                 done
             else
+                key=""; ent=""
+                if [ -n "$use" ]; then
+                    hs=""
+                    for j in "${!sel[@]}"; do
+                        hh=$(hash_stdin < "${sel[j]}" 2>/dev/null)
+                        [ -z "$hh" ] && { hs=""; break; }
+                        hs+="${sel[j]}"$'\t'"$hh"$'\n'
+                    done
+                    [ -n "$hs" ] && key=$(printf '%s' "$hs" | hash_stdin)
+                    ent="$CDIR/__set__"
+                    if cache_hit "$ent" "$key"; then
+                        echo -e "${GREEN}✓ ${C_NAME[i]}${NC} ${GRAY}${#sel[@]} file(s) (cached)${NC}"
+                        passed=$((passed+1)); cached=$((cached+1)); continue
+                    fi
+                fi
                 list=""
                 for f in "${rels[@]}"; do list+="$(printf %q "$f") "; done
                 cmd=$(render "${C_RUN[i]}" "" "" "${list% }")
                 echo -e "${CYAN}▶ ${C_NAME[i]}${NC} ${GRAY}${#sel[@]} file(s)${NC}"
                 ( cd "$wd" && bash -c "$cmd" ); rc=$?
-                if [ $rc -eq 0 ]; then passed=$((passed+1)); else failed=$((failed+1)); echo -e "${RED}✗ ${C_NAME[i]} failed${NC} ${GRAY}(exit $rc)${NC}"; fi
+                if [ $rc -eq 0 ]; then
+                    passed=$((passed+1))
+                    [ -n "$key" ] && printf '%s\n' "$key" > "$ent" 2>/dev/null
+                else
+                    failed=$((failed+1)); echo -e "${RED}✗ ${C_NAME[i]} failed${NC} ${GRAY}(exit $rc)${NC}"
+                fi
             fi
         done
         RAN=$((passed + failed))
         [ $RAN -eq 0 ] && return 0
         if [ $failed -eq 0 ]; then
-            echo -e "${GREEN}✓ $passed run(s) passed${NC}"
+            local note=""; [ $cached -gt 0 ] && note=" ${GRAY}($cached cached)${NC}"
+            echo -e "${GREEN}✓ $passed run(s) passed${NC}${note}"
             return 0
         fi
         echo -e "${RED}✗ $failed of $RAN run(s) failed${NC}"
@@ -461,6 +571,7 @@ AWKEOF
                 -s|--staged) scope=staged ;;
                 -b|--branch) scope=branch ;;
                 -n|--name)   ONLY="$2"; shift ;;
+                --no-cache)  NOCACHE=1 ;;
                 --)          shift; explicit+=("$@"); break ;;
                 -*)          die "Unknown option: $1" ;;
                 *)           explicit+=("$1") ;;
@@ -549,7 +660,7 @@ AWKEOF
         read -e -r -p "$2" ref
     }
 
-    append_check() {  # where name run match dir
+    append_check() {  # where name run match dir cache
         local where=$1 f
         if [ "$where" = repo ]; then f=$(repo_file); else f=$(user_file); fi
         mkdir -p "$(dirname "$f")" || exit 1
@@ -562,6 +673,7 @@ AWKEOF
             emit_kv run "$3"
             [ -n "$4" ] && printf '    match: %s\n' "$(yq "$4")"
             [ -n "$5" ] && printf '    dir: %s\n' "$(yq "$5")"
+            [ "$6" = 0 ] && printf '    cache: false\n'
         } >> "$f"
         APPENDED_FILE=$f
     }
@@ -586,7 +698,7 @@ AWKEOF
     }
 
     cmd_add() {
-        local name="" run="" match="" dir="" where=""
+        local name="" run="" match="" dir="" where="" cache=1
         while [ $# -gt 0 ]; do
             case "$1" in
                 -n|--name)  name="$2"; shift ;;
@@ -595,6 +707,8 @@ AWKEOF
                 -d|--dir)   dir="$2"; shift ;;
                 --repo)     where=repo ;;
                 --user)     where=user ;;
+                --no-cache) cache=0 ;;
+                --cache)    cache=1 ;;
                 *) die "Unknown option: $1" ;;
             esac
             shift
@@ -625,7 +739,7 @@ AWKEOF
             [ "${C_NAME[i]}" = "$name" ] && die "A check named '$name' already exists."
         done
 
-        append_check "$where" "$name" "$run" "$match" "$dir"
+        append_check "$where" "$name" "$run" "$match" "$dir" "$cache"
         local f=$APPENDED_FILE
         echo -e "${GREEN}✓ Added '$name'${NC} ${GRAY}($f)${NC}"
     }
@@ -639,7 +753,8 @@ AWKEOF
         fi
         local i
         for i in "${!C_NAME[@]}"; do
-            echo -e "  ${BOLD}${C_NAME[i]}${NC} ${GRAY}[${C_SRC[i]}]${NC}${C_MATCH[i]:+ ${GRAY}match=${C_MATCH[i]}${NC}}${C_DIR[i]:+ ${GRAY}dir=${C_DIR[i]}${NC}}"
+            local cs=""; [ "${C_CACHE[i]}" = 0 ] && cs=" ${GRAY}cache=off${NC}"
+            echo -e "  ${BOLD}${C_NAME[i]}${NC} ${GRAY}[${C_SRC[i]}]${NC}${C_MATCH[i]:+ ${GRAY}match=${C_MATCH[i]}${NC}}${C_DIR[i]:+ ${GRAY}dir=${C_DIR[i]}${NC}}${cs}"
             printf '%s\n' "${C_RUN[i]}" | sed 's/^/    /'
 
         done
@@ -743,6 +858,7 @@ AWKEOF
                 emit_kv run "${C_RUN[i]}"
                 [ -n "${C_MATCH[i]}" ] && printf '    match: %s\n' "$(yq "${C_MATCH[i]}")"
                 [ -n "${C_DIR[i]}" ] && printf '    dir: %s\n' "$(yq "${C_DIR[i]}")"
+                [ "${C_CACHE[i]}" = 0 ] && printf '    cache: false\n'
             done
         }
         if [ -n "$out" ]; then
@@ -788,20 +904,20 @@ AWKEOF
             cp "$src" "$tmp"
         fi
 
-        local -a I_N=() I_R=() I_M=() I_D=()
-        local nn rr mm dd
-        while IFS="$US" read -r nn rr mm dd; do
+        local -a I_N=() I_R=() I_M=() I_D=() I_C=()
+        local nn rr mm dd cc
+        while IFS="$US" read -r nn rr mm dd cc; do
             [ -z "$rr" ] && continue
             rr=${rr//$'\x1e'/$'\n'}
             [ -z "$nn" ] && nn="imported$(( ${#I_N[@]} + 1 ))"
-            I_N+=("$nn"); I_R+=("$rr"); I_M+=("$mm"); I_D+=("${dd#./}")
+            I_N+=("$nn"); I_R+=("$rr"); I_M+=("$mm"); I_D+=("${dd#./}"); I_C+=("$(cache_flag "$cc")")
         done < <(parse_yaml "$tmp")
         rm -f "$tmp"
         [ ${#I_N[@]} -eq 0 ] && die "No checks found in the source."
 
         echo -e "${CYAN}Checks to import${NC} ${GRAY}(they will run on your machine)${NC}"
         for i in "${!I_N[@]}"; do
-            echo -e "  ${BOLD}${I_N[i]}${NC}${I_M[i]:+ ${GRAY}match=${I_M[i]}${NC}}${I_D[i]:+ ${GRAY}dir=${I_D[i]}${NC}}"
+            echo -e "  ${BOLD}${I_N[i]}${NC}${I_M[i]:+ ${GRAY}match=${I_M[i]}${NC}}${I_D[i]:+ ${GRAY}dir=${I_D[i]}${NC}}$([ "${I_C[i]}" = 0 ] && echo -e " ${GRAY}cache=off${NC}")"
             printf '%s\n' "${I_R[i]}" | sed 's/^/    /'
         done
         if [ "$yes" != 1 ]; then
@@ -826,7 +942,7 @@ AWKEOF
                     skipped=$((skipped + 1)); continue
                 fi
             fi
-            append_check "$where" "${I_N[i]}" "${I_R[i]}" "${I_M[i]}" "${I_D[i]}"
+            append_check "$where" "${I_N[i]}" "${I_R[i]}" "${I_M[i]}" "${I_D[i]}" "${I_C[i]}"
             C_NAME+=("${I_N[i]}"); C_FILE+=("$APPENDED_FILE")
             added=$((added + 1))
         done
@@ -843,6 +959,7 @@ AWKEOF
         list|ls)            cmd_list ;;
         rm|remove)          shift; cmd_rm "$@" ;;
         edit)               shift; cmd_edit "$@" ;;
+        cache)              shift; cmd_cache "$@" ;;
         export)             shift; cmd_export "$@" ;;
         import)             shift; cmd_import "$@" ;;
         at)                 shift; cmd_at "$@" ;;

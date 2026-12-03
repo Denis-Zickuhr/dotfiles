@@ -17,6 +17,7 @@ git check run path/to/file.php # run over specific files
 git check add                  # add a check (prompts for command, name, glob, folder, where to save)
 git check list                 # checks and enabled steps
 git check rm [name]            # remove a check
+git check cache [clear [--all]] # show or clear the pass cache
 git check edit [name]          # open the file holding that check in your editor
 git check export [name...]     # print checks as YAML (all if no name); -o file to write it
 git check import <file|url|->  # add checks from a YAML file, URL or stdin
@@ -37,6 +38,7 @@ git check add --repo -n lint -c 'npx eslint {{file}}' -m '*.js,*.ts'
 | `-c, --cmd` | Command, with placeholders |
 | `-m, --match` | Globs (space or comma separated). Only matching files are checked |
 | `-d, --dir` | Only files under this folder. The command runs there and `{{file}}` is relative to it |
+| `--no-cache` | Always run this check, even if the file did not change |
 | `--repo` | Save in `<repo>/.git.extension/check.yml` instead of the user config |
 
 ### Placeholders
@@ -68,6 +70,23 @@ checks:
 `run` can span several lines with a YAML block (`|` keeps the line breaks, `>` folds them into spaces). `export` and `add` write multi-line commands as `|-` blocks. Inside a block the text is passed to `bash -c` as is.
 
 User files are at `~/.config/git-extension/check/repos/<origin>.yml` (with a `repo:` line at the top). When a name exists in both places, the repo file wins.
+
+## Cache
+
+Checks are cached by default. When a check passes on a file, `git check` stores a hash of the file content. The next time the same check meets the same file with the same content, it is skipped and shown as `(cached)`. Only passes are cached, so a failing check always runs again.
+
+- The hash is xxHash (`xxhsum`) when installed, otherwise `md5sum` (or `md5` on macOS). With none of them, the cache is off.
+- The entry depends on the check name, its `run` and `dir`, and the file path and content. Changing the command drops the old entries.
+- For `{{files}}` commands the cache covers the whole set: if any file in it changes, the check runs again for all of them.
+- The cache assumes the result depends only on that file. For checks that look at other files too (a type checker, for example), use `cache: false`, or `--no-cache` when adding.
+- Stored in `~/.cache/git-extension/check/`. `git check cache clear` wipes this repo, `--all` wipes everything. `git check --no-cache` or `GIT_CHECK_NO_CACHE=1` skips it once.
+
+```yaml
+checks:
+  - name: phpstan
+    run: vendor/bin/phpstan analyse {{file}}
+    cache: false
+```
 
 ## Sharing checks
 
