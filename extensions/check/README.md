@@ -77,6 +77,7 @@ Share checks without committing them to the repo:
 git check export phpstan -o phpstan.yml        # one check to a file
 git check export | xclip -sel clip             # all checks, to the clipboard
 git check import phpstan.yml                   # from a file
+git check import -p                            # from the YAML in your clipboard
 git check import https://example.com/checks.yml
 pbpaste | git check import -y -                # from stdin (-y skips the prompt)
 ```

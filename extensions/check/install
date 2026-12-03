@@ -41,7 +41,7 @@ SCRIPT_CONTENT=$(cat <<'EOF'
         echo "  git check edit [name]            Open the file holding a check in your editor"
         echo "  git check export [name...] [-o f] Print checks as shareable YAML (all if no name)"
         echo "  git check import <file|url|-> [--repo] [--force] [-y]"
-        echo "                                   Add checks from a YAML file, URL or stdin"
+        echo "  git check import -p              Add checks from the YAML in your clipboard"
         echo "  git check at [step=state ...]    Pick the steps that run checks first"
         echo ""
         echo -e "${YELLOW}Run options:${NC}"
@@ -761,6 +761,7 @@ AWKEOF
                 --user)     where=user ;;
                 -f|--force) force=1 ;;
                 -y|--yes)   yes=1 ;;
+                -p|--paste) src=@clipboard ;;
                 -)          src=- ;;
                 -*)         die "Unknown option: $1" ;;
                 *)          src="$1" ;;
@@ -770,8 +771,16 @@ AWKEOF
         need_repo
         tmp=$(mktemp)
         if [ -z "$src" ] || [ "$src" = - ]; then
-            [ -t 0 ] && { rm -f "$tmp"; die "Give a file, a URL, or pipe YAML on stdin."; }
+            [ -t 0 ] && { rm -f "$tmp"; die "Give a file or a URL, pipe YAML on stdin, or copy it and use: git check import -p"; }
             cat > "$tmp"
+        elif [ "$src" = "@clipboard" ]; then
+            if command -v wl-paste > /dev/null 2>&1 && [ -n "$WAYLAND_DISPLAY" ]; then wl-paste --no-newline > "$tmp" 2>/dev/null
+            elif command -v xclip > /dev/null 2>&1; then xclip -o -selection clipboard > "$tmp" 2>/dev/null
+            elif command -v xsel > /dev/null 2>&1; then xsel --clipboard --output > "$tmp" 2>/dev/null
+            elif command -v pbpaste > /dev/null 2>&1; then pbpaste > "$tmp"
+            else rm -f "$tmp"; die "No clipboard tool found (wl-paste, xclip, xsel or pbpaste)."
+            fi
+            [ -s "$tmp" ] || { rm -f "$tmp"; die "The clipboard is empty."; }
         elif [[ $src =~ ^https?:// ]]; then
             curl -fsSL "$src" -o "$tmp" || { rm -f "$tmp"; die "Could not download $src"; }
         else
