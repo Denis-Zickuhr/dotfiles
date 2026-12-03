@@ -65,6 +65,8 @@ checks:
     dir: app
 ```
 
+`run` can span several lines with a YAML block (`|` keeps the line breaks, `>` folds them into spaces). `export` and `add` write multi-line commands as `|-` blocks. Inside a block the text is passed to `bash -c` as is.
+
 User files are at `~/.config/git-extension/check/repos/<origin>.yml` (with a `repo:` line at the top). When a name exists in both places, the repo file wins.
 
 ## Sharing checks

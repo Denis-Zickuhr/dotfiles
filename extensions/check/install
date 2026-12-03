@@ -119,24 +119,54 @@ function unq(v,   q) {
 AWKEOF
 
     # Emits one line per check: name US run US match US dir
+    # Newlines inside a value (YAML | and > blocks) come out as \036 so a check stays on one line.
     parse_yaml() {
         awk "$AWK_UNQ"'
-        function flush() { if (inrec) print name "\037" run "\037" mt "\037" dir; inrec = 0; name = run = mt = dir = "" }
-        { line = $0; sub(/\r$/, "", line) }
-        line ~ /^[ \t]*(#|$)/ { next }
-        {
-            s = line
-            if (s ~ /^[ \t]*-[ \t]+/) { flush(); inrec = 1; sub(/^[ \t]*-[ \t]+/, "", s) }
-            else if (s ~ /^[^ \t]/) { flush(); next }
-            if (!inrec) next
-            k = s; sub(/:.*/, "", k); gsub(/[ \t]/, "", k)
-            v = s; sub(/^[^:]*:/, "", v); v = unq(v)
+        function indent(l,   t) { t = l; sub(/[^ ].*$/, "", t); return length(t) }
+        function assign(k, v) {
             if (k == "name") name = v
             else if (k == "run") run = v
             else if (k == "match") mt = v
             else if (k == "dir") dir = v
         }
-        END { flush() }' "$1"
+        function flush() { if (inrec) print name "\037" run "\037" mt "\037" dir; inrec = 0; name = run = mt = dir = "" }
+        function endblock() { if (inblk) { assign(bkey, bval); inblk = 0 } }
+        function addline(txt,   i) {
+            if (!started) { bval = txt; started = 1; pend = 0; return }
+            if (fold) { if (pend == 0) bval = bval " "; else for (i = 0; i < pend; i++) bval = bval NL }
+            else { for (i = 0; i < pend; i++) bval = bval NL; bval = bval NL }
+            bval = bval txt; pend = 0
+        }
+        BEGIN { NL = "\036" }
+        { line = $0; sub(/\r$/, "", line) }
+        inblk {
+            if (line ~ /^[ \t]*$/) { pend++; next }
+            ind = indent(line)
+            if (ind > kind) {
+                if (bind == 0) bind = ind
+                t = line; sub(/^ */, "", t)
+                lead = ind - bind; if (lead < 0) lead = 0
+                pad = ""; for (i = 0; i < lead; i++) pad = pad " "
+                addline(pad t); next
+            }
+            endblock()
+        }
+        line ~ /^[ \t]*(#|$)/ { next }
+        {
+            s = line
+            kind = indent(line)
+            if (s ~ /^[ \t]*-[ \t]+/) { flush(); inrec = 1; sub(/^[ \t]*-[ \t]+/, "", s) }
+            else if (s ~ /^[^ \t]/) { flush(); next }
+            if (!inrec) next
+            k = s; sub(/:.*/, "", k); gsub(/[ \t]/, "", k)
+            v = s; sub(/^[^:]*:/, "", v)
+            if (v ~ /^[ \t]*[|>][-+0-9]*[ \t]*(#.*)?$/) {
+                inblk = 1; bkey = k; fold = (v ~ /^[ \t]*>/); bind = 0; started = 0; pend = 0; bval = ""
+                next
+            }
+            assign(k, unq(v))
+        }
+        END { endblock(); flush() }' "$1"
     }
 
     load_checks() {
@@ -147,6 +177,7 @@ AWKEOF
             [ -f "$f" ] || continue
             while IFS="$US" read -r n r m d; do
                 [ -z "$r" ] && continue
+                r=${r//$'\x1e'/$'\n'}
                 [ -z "$n" ] && n="check$(( ${#C_NAME[@]} + 1 ))"
                 case "$seen" in *" $n "*) continue ;; esac
                 seen+="$n "
@@ -154,6 +185,19 @@ AWKEOF
                 C_NAME+=("$n"); C_RUN+=("$r"); C_MATCH+=("$m"); C_DIR+=("$d"); C_SRC+=("$src"); C_FILE+=("$f")
             done < <(parse_yaml "$f")
         done
+    }
+
+    # key value: one-line values are single-quoted, multi-line ones become a |- block
+    emit_kv() {
+        local l
+        if [[ $2 == *$'\n'* ]]; then
+            printf '    %s: |-\n' "$1"
+            while IFS= read -r l || [ -n "$l" ]; do
+                if [ -z "$l" ]; then echo; else printf '      %s\n' "$l"; fi
+            done <<< "$2"
+        else
+            printf '    %s: %s\n' "$1" "$(yq "$2")"
+        fi
     }
 
     yq() { local s=${1//\'/\'\'}; printf "'%s'" "$s"; }
@@ -515,7 +559,7 @@ AWKEOF
         fi
         {
             printf '  - name: %s\n' "$(yq "$2")"
-            printf '    run: %s\n' "$(yq "$3")"
+            emit_kv run "$3"
             [ -n "$4" ] && printf '    match: %s\n' "$(yq "$4")"
             [ -n "$5" ] && printf '    dir: %s\n' "$(yq "$5")"
         } >> "$f"
@@ -596,7 +640,8 @@ AWKEOF
         local i
         for i in "${!C_NAME[@]}"; do
             echo -e "  ${BOLD}${C_NAME[i]}${NC} ${GRAY}[${C_SRC[i]}]${NC}${C_MATCH[i]:+ ${GRAY}match=${C_MATCH[i]}${NC}}${C_DIR[i]:+ ${GRAY}dir=${C_DIR[i]}${NC}}"
-            echo -e "    ${C_RUN[i]}"
+            printf '%s\n' "${C_RUN[i]}" | sed 's/^/    /'
+
         done
         echo ""
         load_steps
@@ -695,7 +740,7 @@ AWKEOF
                     [ "$sel" = 1 ] || continue
                 fi
                 printf '  - name: %s\n' "$(yq "${C_NAME[i]}")"
-                printf '    run: %s\n' "$(yq "${C_RUN[i]}")"
+                emit_kv run "${C_RUN[i]}"
                 [ -n "${C_MATCH[i]}" ] && printf '    match: %s\n' "$(yq "${C_MATCH[i]}")"
                 [ -n "${C_DIR[i]}" ] && printf '    dir: %s\n' "$(yq "${C_DIR[i]}")"
             done
@@ -738,6 +783,7 @@ AWKEOF
         local nn rr mm dd
         while IFS="$US" read -r nn rr mm dd; do
             [ -z "$rr" ] && continue
+            rr=${rr//$'\x1e'/$'\n'}
             [ -z "$nn" ] && nn="imported$(( ${#I_N[@]} + 1 ))"
             I_N+=("$nn"); I_R+=("$rr"); I_M+=("$mm"); I_D+=("${dd#./}")
         done < <(parse_yaml "$tmp")
@@ -747,7 +793,7 @@ AWKEOF
         echo -e "${CYAN}Checks to import${NC} ${GRAY}(they will run on your machine)${NC}"
         for i in "${!I_N[@]}"; do
             echo -e "  ${BOLD}${I_N[i]}${NC}${I_M[i]:+ ${GRAY}match=${I_M[i]}${NC}}${I_D[i]:+ ${GRAY}dir=${I_D[i]}${NC}}"
-            echo -e "    ${I_R[i]}"
+            printf '%s\n' "${I_R[i]}" | sed 's/^/    /'
         done
         if [ "$yes" != 1 ]; then
             if [ -r /dev/tty ] && : < /dev/tty 2>/dev/null; then
