@@ -18,6 +18,8 @@ git check add                  # add a check (prompts for command, name, glob, f
 git check list                 # checks and enabled steps
 git check rm [name]            # remove a check
 git check edit [name]          # open the file holding that check in your editor
+git check export [name...]     # print checks as YAML (all if no name); -o file to write it
+git check import <file|url|->  # add checks from a YAML file, URL or stdin
 git check at                   # choose which git commands run the checks first
 git check at commit=fail push=run   # same, without the menu
 ```
@@ -64,6 +66,20 @@ checks:
 ```
 
 User files are at `~/.config/git-extension/check/repos/<origin>.yml` (with a `repo:` line at the top). When a name exists in both places, the repo file wins.
+
+## Sharing checks
+
+Share checks without committing them to the repo:
+
+```bash
+git check export phpstan -o phpstan.yml        # one check to a file
+git check export | xclip -sel clip             # all checks, to the clipboard
+git check import phpstan.yml                   # from a file
+git check import https://example.com/checks.yml
+pbpaste | git check import -y -                # from stdin (-y skips the prompt)
+```
+
+Import lists the commands and asks for confirmation first, since they run on your machine. Names that already exist are skipped; `--force` replaces them. Imported checks go to your user config, or to `.git.extension/check.yml` with `--repo`. The format is the same `checks:` list described above.
 
 ## Steps
 

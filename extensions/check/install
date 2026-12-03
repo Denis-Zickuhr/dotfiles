@@ -39,6 +39,9 @@ SCRIPT_CONTENT=$(cat <<'EOF'
         echo "  git check list                   Show checks and enabled steps"
         echo "  git check rm [name]              Remove a check"
         echo "  git check edit [name]            Open the file holding a check in your editor"
+        echo "  git check export [name...] [-o f] Print checks as shareable YAML (all if no name)"
+        echo "  git check import <file|url|-> [--repo] [--force] [-y]"
+        echo "                                   Add checks from a YAML file, URL or stdin"
         echo "  git check at [step=state ...]    Pick the steps that run checks first"
         echo ""
         echo -e "${YELLOW}Run options:${NC}"
@@ -502,6 +505,42 @@ AWKEOF
         read -e -r -p "$2" ref
     }
 
+    append_check() {  # where name run match dir
+        local where=$1 f
+        if [ "$where" = repo ]; then f=$(repo_file); else f=$(user_file); fi
+        mkdir -p "$(dirname "$f")" || exit 1
+        if [ ! -f "$f" ]; then
+            [ "$where" = user ] && printf 'repo: %s\n' "$(repo_key)" > "$f"
+            printf 'checks:\n' >> "$f"
+        fi
+        {
+            printf '  - name: %s\n' "$(yq "$2")"
+            printf '    run: %s\n' "$(yq "$3")"
+            [ -n "$4" ] && printf '    match: %s\n' "$(yq "$4")"
+            [ -n "$5" ] && printf '    dir: %s\n' "$(yq "$5")"
+        } >> "$f"
+        APPENDED_FILE=$f
+    }
+
+    remove_entry() {  # file name
+        local f=$1 target=$2 tmp
+        tmp=$(mktemp)
+        awk -v target="$target" "$AWK_UNQ"'
+        function flush() { if (n > 0 && bname != target) printf "%s", buf; buf = ""; n = 0; bname = "" }
+        { line = $0 }
+        line ~ /^[ \t]*-[ \t]/ { flush(); inb = 1 }
+        inb && line ~ /^[^ \t-]/ { flush(); inb = 0 }
+        {
+            if (inb) {
+                s = line; sub(/^[ \t]*-?[ \t]*/, "", s)
+                if (s ~ /^name[ \t]*:/) { v = s; sub(/^[^:]*:/, "", v); bname = unq(v) }
+                buf = buf line "\n"; n++
+            } else print line
+        }
+        END { flush() }' "$f" > "$tmp" && cat "$tmp" > "$f"
+        rm -f "$tmp"
+    }
+
     cmd_add() {
         local name="" run="" match="" dir="" where=""
         while [ $# -gt 0 ]; do
@@ -542,19 +581,8 @@ AWKEOF
             [ "${C_NAME[i]}" = "$name" ] && die "A check named '$name' already exists."
         done
 
-        local f
-        if [ "$where" = repo ]; then f=$(repo_file); else f=$(user_file); fi
-        mkdir -p "$(dirname "$f")" || exit 1
-        if [ ! -f "$f" ]; then
-            [ "$where" = user ] && printf 'repo: %s\n' "$(repo_key)" > "$f"
-            printf 'checks:\n' >> "$f"
-        fi
-        {
-            printf '  - name: %s\n' "$(yq "$name")"
-            printf '    run: %s\n' "$(yq "$run")"
-            [ -n "$match" ] && printf '    match: %s\n' "$(yq "$match")"
-            [ -n "$dir" ] && printf '    dir: %s\n' "$(yq "$dir")"
-        } >> "$f"
+        append_check "$where" "$name" "$run" "$match" "$dir"
+        local f=$APPENDED_FILE
         echo -e "${GREEN}✓ Added '$name'${NC} ${GRAY}($f)${NC}"
     }
 
@@ -593,22 +621,8 @@ AWKEOF
         fi
         for i in "${!C_NAME[@]}"; do
             if [ "${C_NAME[i]}" = "$target" ]; then
-                local f=${C_FILE[i]} tmp
-                tmp=$(mktemp)
-                awk -v target="$target" "$AWK_UNQ"'
-                function flush() { if (n > 0 && bname != target) printf "%s", buf; buf = ""; n = 0; bname = "" }
-                { line = $0 }
-                line ~ /^[ \t]*-[ \t]/ { flush(); inb = 1 }
-                inb && line ~ /^[^ \t-]/ { flush(); inb = 0 }
-                {
-                    if (inb) {
-                        s = line; sub(/^[ \t]*-?[ \t]*/, "", s)
-                        if (s ~ /^name[ \t]*:/) { v = s; sub(/^[^:]*:/, "", v); bname = unq(v) }
-                        buf = buf line "\n"; n++
-                    } else print line
-                }
-                END { flush() }' "$f" > "$tmp" && cat "$tmp" > "$f"
-                rm -f "$tmp"
+                local f=${C_FILE[i]}
+                remove_entry "$f" "$target"
                 echo -e "${GREEN}✓ Removed '$target'${NC} ${GRAY}($f)${NC}"
                 return 0
             fi
@@ -656,6 +670,114 @@ AWKEOF
         eval "$ed" '"$f"'
     }
 
+    cmd_export() {
+        local out="" names=() i n sel
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -o|--output) out="$2"; shift ;;
+                -*) die "Unknown option: $1" ;;
+                *)  names+=("$1") ;;
+            esac
+            shift
+        done
+        need_repo
+        load_checks
+        [ ${#C_NAME[@]} -eq 0 ] && die "No checks to export."
+        for n in "${names[@]}"; do
+            sel=0; for i in "${!C_NAME[@]}"; do [ "${C_NAME[i]}" = "$n" ] && sel=1; done
+            [ "$sel" = 1 ] || die "No check named '$n'."
+        done
+        _export_body() {
+            echo "checks:"
+            for i in "${!C_NAME[@]}"; do
+                if [ ${#names[@]} -gt 0 ]; then
+                    sel=0; for n in "${names[@]}"; do [ "$n" = "${C_NAME[i]}" ] && sel=1; done
+                    [ "$sel" = 1 ] || continue
+                fi
+                printf '  - name: %s\n' "$(yq "${C_NAME[i]}")"
+                printf '    run: %s\n' "$(yq "${C_RUN[i]}")"
+                [ -n "${C_MATCH[i]}" ] && printf '    match: %s\n' "$(yq "${C_MATCH[i]}")"
+                [ -n "${C_DIR[i]}" ] && printf '    dir: %s\n' "$(yq "${C_DIR[i]}")"
+            done
+        }
+        if [ -n "$out" ]; then
+            _export_body > "$out" || exit 1
+            echo -e "${GREEN}✓ Exported to $out${NC}" >&2
+        else
+            _export_body
+        fi
+    }
+
+    cmd_import() {
+        local src="" where=user force=0 yes=0 tmp n i
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                --repo)     where=repo ;;
+                --user)     where=user ;;
+                -f|--force) force=1 ;;
+                -y|--yes)   yes=1 ;;
+                -)          src=- ;;
+                -*)         die "Unknown option: $1" ;;
+                *)          src="$1" ;;
+            esac
+            shift
+        done
+        need_repo
+        tmp=$(mktemp)
+        if [ -z "$src" ] || [ "$src" = - ]; then
+            [ -t 0 ] && { rm -f "$tmp"; die "Give a file, a URL, or pipe YAML on stdin."; }
+            cat > "$tmp"
+        elif [[ $src =~ ^https?:// ]]; then
+            curl -fsSL "$src" -o "$tmp" || { rm -f "$tmp"; die "Could not download $src"; }
+        else
+            [ -f "$src" ] || { rm -f "$tmp"; die "File not found: $src"; }
+            cp "$src" "$tmp"
+        fi
+
+        local -a I_N=() I_R=() I_M=() I_D=()
+        local nn rr mm dd
+        while IFS="$US" read -r nn rr mm dd; do
+            [ -z "$rr" ] && continue
+            [ -z "$nn" ] && nn="imported$(( ${#I_N[@]} + 1 ))"
+            I_N+=("$nn"); I_R+=("$rr"); I_M+=("$mm"); I_D+=("${dd#./}")
+        done < <(parse_yaml "$tmp")
+        rm -f "$tmp"
+        [ ${#I_N[@]} -eq 0 ] && die "No checks found in the source."
+
+        echo -e "${CYAN}Checks to import${NC} ${GRAY}(they will run on your machine)${NC}"
+        for i in "${!I_N[@]}"; do
+            echo -e "  ${BOLD}${I_N[i]}${NC}${I_M[i]:+ ${GRAY}match=${I_M[i]}${NC}}${I_D[i]:+ ${GRAY}dir=${I_D[i]}${NC}}"
+            echo -e "    ${I_R[i]}"
+        done
+        if [ "$yes" != 1 ]; then
+            if [ -r /dev/tty ] && : < /dev/tty 2>/dev/null; then
+                local ans; read -r -p "Import ${#I_N[@]} check(s) into $where? [y/N] " ans < /dev/tty
+                case "$ans" in [yY]*) ;; *) echo -e "${YELLOW}Aborted.${NC}"; exit 0 ;; esac
+            else
+                die "No terminal to confirm. Re-run with -y."
+            fi
+        fi
+
+        load_checks
+        local added=0 skipped=0 j exists
+        for i in "${!I_N[@]}"; do
+            exists=-1
+            for j in "${!C_NAME[@]}"; do [ "${C_NAME[j]}" = "${I_N[i]}" ] && exists=$j; done
+            if [ "$exists" -ge 0 ]; then
+                if [ "$force" = 1 ]; then
+                    remove_entry "${C_FILE[exists]}" "${I_N[i]}"
+                else
+                    echo -e "${YELLOW}• skipped '${I_N[i]}' (already exists, use --force to replace)${NC}"
+                    skipped=$((skipped + 1)); continue
+                fi
+            fi
+            append_check "$where" "${I_N[i]}" "${I_R[i]}" "${I_M[i]}" "${I_D[i]}"
+            C_NAME+=("${I_N[i]}"); C_FILE+=("$APPENDED_FILE")
+            added=$((added + 1))
+        done
+        echo -e "${GREEN}✓ Imported $added${NC}${skipped:+ ${GRAY}($skipped skipped)${NC}}"
+    }
+
     # ---------- dispatch ----------
 
     case "${1:-run}" in
@@ -666,6 +788,8 @@ AWKEOF
         list|ls)            cmd_list ;;
         rm|remove)          shift; cmd_rm "$@" ;;
         edit)               shift; cmd_edit "$@" ;;
+        export)             shift; cmd_export "$@" ;;
+        import)             shift; cmd_import "$@" ;;
         at)                 shift; cmd_at "$@" ;;
         wrap)               shift; cmd_wrap "$@" ;;
         -*)                 cmd_run "$@" ;;
