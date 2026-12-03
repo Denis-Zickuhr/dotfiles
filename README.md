@@ -28,6 +28,7 @@ bash <(curl -sL https://raw.githubusercontent.com/Denis-Zickuhr/dotfiles/main/in
 | standup | Show recent commits for daily standups |
 | shh | Stage, amend into last commit, and safe force-push |
 | split | Split a branch into one branch (and PR) per commit, reverse cbn naming |
+| check | Per-file checks (linters, static analysis) run by hand or before commit, push and other commands |
 
 ## Manager
 

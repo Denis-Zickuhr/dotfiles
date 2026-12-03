@@ -81,6 +81,11 @@
       "name": "split",
       "version": "1.0.0",
       "description": "Split a branch into one branch (and PR) per commit — reverse cbn naming"
+    },
+    {
+      "name": "check",
+      "version": "1.0.0",
+      "description": "Run your own per-file commands (linters, static analysis) by hand or before commit, push and other git commands"
     }
   ]
 }
