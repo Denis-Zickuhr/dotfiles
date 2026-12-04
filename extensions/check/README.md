@@ -77,7 +77,7 @@ Checks are cached by default. When a check passes on a file, `git check` stores 
 
 - The hash is xxHash (`xxhsum`) when installed, otherwise `md5sum` (or `md5` on macOS). With none of them, the cache is off.
 - The entry depends on the check name, its `run` and `dir`, and the file path and content. Changing the command drops the old entries.
-- For `{{files}}` commands the cache covers the whole set: if any file in it changes, the check runs again for all of them.
+- The cache is per file and shared by every step: a file that passed on `git add` is skipped on `git commit` while it stays the same. For `{{files}}` commands only the files that did not pass yet are passed to the command.
 - The cache assumes the result depends only on that file. For checks that look at other files too (a type checker, for example), use `cache: false`, or `--no-cache` when adding.
 - Stored in `~/.cache/git-extension/check/`. `git check cache clear` wipes this repo, `--all` wipes everything. `git check --no-cache` or `GIT_CHECK_NO_CACHE=1` skips it once.
 
@@ -119,9 +119,8 @@ Available steps and the files each one checks:
 |------|-------|
 | add | Files `git add` would stage (asked to git with `--dry-run`, so `.`, `-A` and pathspecs work). Skipped with `-p`, `-i` and `-e` |
 | commit | Staged files (plus tracked changes when `-a` is used) |
-| push, pr, hotfix, split | Files in commits not yet on the upstream |
-| cbn, marry, shh | Changed files in the working tree |
-| pinch | Changed files in the working tree, only with `--ship` |
+| push | Files in commits not yet on the upstream |
+| shh | Changed files in the working tree |
 
 Keys: `↑/↓` or `j/k` move, `space` toggles, `enter` saves, `q` quits.
 

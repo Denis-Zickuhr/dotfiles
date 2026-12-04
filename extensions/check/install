@@ -14,20 +14,16 @@ SCRIPT_CONTENT=$(cat <<'EOF'
     US=$'\x1f'
 
     # Steps that can be wrapped. SCOPE decides which files each one checks.
-    STEPS=(add commit push cbn marry shh pr hotfix pinch split)
+    STEPS=(add commit push shh)
+    # Steps from older versions; their aliases and entries are cleaned up on sync
+    OLD_STEPS=(cbn marry pr hotfix pinch split)
     declare -A NOTE=(
         [add]="files that would be staged"
-        [pinch]="changed files, only with --ship"
-        [split]="files in commits not yet on the upstream"
         [commit]="staged files (plus tracked changes with -a)"
         [push]="files in commits not yet on the upstream"
-        [cbn]="changed files in the working tree"
-        [marry]="changed files in the working tree"
         [shh]="changed files in the working tree"
-        [pr]="files in commits not yet on the upstream"
-        [hotfix]="files in commits not yet on the upstream"
     )
-    declare -A SCOPE=([add]=add [pinch]=work [split]=branch [commit]=staged [push]=branch [cbn]=work [marry]=work [shh]=work [pr]=branch [hotfix]=branch)
+    declare -A SCOPE=([add]=add [commit]=staged [push]=branch [shh]=work)
 
     show_help() {
         echo -e "${CYAN}git check v$VERSION${NC}"
@@ -244,6 +240,9 @@ AWKEOF
                 *) git config --global --unset "alias.extension-$s" 2>/dev/null ;;
             esac
         done
+        for s in "${OLD_STEPS[@]}"; do
+            git config --global --unset "alias.extension-$s" 2>/dev/null
+        done
     }
 
     at_show() {
@@ -322,7 +321,7 @@ AWKEOF
 
     cmd_at() {
         load_steps
-        if [ "$1" = "--sync" ]; then sync_aliases; return 0; fi
+        if [ "$1" = "--sync" ]; then [ -f "$STEPS_FILE" ] && save_steps; sync_aliases; return 0; fi
         if [ $# -gt 0 ]; then
             local a k v ok
             for a in "$@"; do
@@ -481,7 +480,7 @@ AWKEOF
 
     # Uses FILES and the C_* arrays. Returns 1 if any run failed.
     run_checks() {
-        local i f j rel wd cmd rc passed=0 failed=0 cached=0 list h ent use hs hh key
+        local i f j rel wd cmd rc passed=0 failed=0 cached=0 list h ent use
         pick_hasher
         for i in "${!C_NAME[@]}"; do
             [ -n "$ONLY" ] && [ "${C_NAME[i]}" != "$ONLY" ] && continue
@@ -524,29 +523,31 @@ AWKEOF
                     fi
                 done
             else
-                key=""; ent=""
-                if [ -n "$use" ]; then
-                    hs=""
-                    for j in "${!sel[@]}"; do
-                        hh=$(hash_stdin < "${sel[j]}" 2>/dev/null)
-                        [ -z "$hh" ] && { hs=""; break; }
-                        hs+="${sel[j]}"$'\t'"$hh"$'\n'
-                    done
-                    [ -n "$hs" ] && key=$(printf '%s' "$hs" | hash_stdin)
-                    ent="$CDIR/__set__"
-                    if cache_hit "$ent" "$key"; then
-                        echo -e "${GREEN}✓ ${C_NAME[i]}${NC} ${GRAY}${#sel[@]} file(s) (cached)${NC}"
-                        passed=$((passed+1)); cached=$((cached+1)); continue
+                # Same per-file cache as {{file}}: only files that did not pass yet go to the command
+                local -a run_sel=() run_rel=() run_h=()
+                for j in "${!sel[@]}"; do
+                    h=""
+                    if [ -n "$use" ]; then
+                        h=$(hash_stdin < "${sel[j]}" 2>/dev/null)
+                        cache_hit "$CDIR/${sel[j]//\//%}" "$h" && continue
                     fi
+                    run_sel+=("${sel[j]}"); run_rel+=("${rels[j]}"); run_h+=("$h")
+                done
+                if [ ${#run_sel[@]} -eq 0 ]; then
+                    echo -e "${GREEN}✓ ${C_NAME[i]}${NC} ${GRAY}${#sel[@]} file(s) (cached)${NC}"
+                    passed=$((passed+1)); cached=$((cached+1)); continue
                 fi
                 list=""
-                for f in "${rels[@]}"; do list+="$(printf %q "$f") "; done
+                for f in "${run_rel[@]}"; do list+="$(printf %q "$f") "; done
                 cmd=$(render "${C_RUN[i]}" "" "" "${list% }")
-                echo -e "${CYAN}▶ ${C_NAME[i]}${NC} ${GRAY}${#sel[@]} file(s)${NC}"
+                local skipped=$(( ${#sel[@]} - ${#run_sel[@]} ))
+                echo -e "${CYAN}▶ ${C_NAME[i]}${NC} ${GRAY}${#run_sel[@]} file(s)$([ $skipped -gt 0 ] && echo ", $skipped cached")${NC}"
                 ( cd "$wd" && bash -c "$cmd" ); rc=$?
                 if [ $rc -eq 0 ]; then
                     passed=$((passed+1))
-                    [ -n "$key" ] && printf '%s\n' "$key" > "$ent" 2>/dev/null
+                    for j in "${!run_sel[@]}"; do
+                        [ -n "${run_h[j]}" ] && printf '%s\n' "${run_h[j]}" > "$CDIR/${run_sel[j]//\//%}" 2>/dev/null
+                    done
                 else
                     failed=$((failed+1)); echo -e "${RED}✗ ${C_NAME[i]} failed${NC} ${GRAY}(exit $rc)${NC}"
                 fi
@@ -612,12 +613,6 @@ AWKEOF
         local skip=0 a all=0
         WRAP_ARGS=("$@")
         [ -n "$GIT_CHECK_ACTIVE$GIT_CHECK_SKIP" ] && skip=1
-        if [ "$STEP" = pinch ]; then
-            # pinch only changes anything with --ship; every other mode just opens files
-            skip=1
-            for a in "$@"; do case "$a" in -s|--ship) skip=0 ;; esac; done
-            [ -n "$GIT_CHECK_ACTIVE$GIT_CHECK_SKIP" ] && skip=1
-        fi
         for a in "$@"; do
             case "$a" in
                 -h|--help|--no-verify|--delete|--dry-run) skip=1 ;;
