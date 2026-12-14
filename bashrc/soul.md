@@ -75,6 +75,9 @@ node on or off, `+`/`-` change the priority, `*` toggles always-on, `a`/`b`
 add a topic or branch, `e` edits, `m` moves, `d` deletes, `p` switches
 profile, `s` syncs, `q` quits.
 
+Off items are red. In the add prompts, `<` goes back one step (from the
+description to the path) and cancels at the path. An empty path cancels too.
+
 Changing a priority can move the item in the list. The cursor follows it, so
 pressing `+` again always hits the same item. Only the arrow keys change the
 selection. Ctrl-C leaves the browser without closing your shell.

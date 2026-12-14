@@ -1015,8 +1015,8 @@ __soul_ui_draw() {
         if ((i >= ${#ROWS[@]})); then buf+=$'\e[K\n'; continue; fi
         id=${ROWS[i]}; d=${DEPTH[i]}; name=${id##*/}
         if [[ ${A_EFF[$id]} == true ]]; then sym="●"; col=$C_G
-        elif [[ ${A_EN[$id]} == true ]]; then sym="◌"; col=$C_D
-        else sym="○"; col=$C_D; fi
+        elif [[ ${A_EN[$id]} == true ]]; then sym="◌"; col=$C_R
+        else sym="○"; col=$C_R; fi
         ind=$(printf '%*s' $((d * 2)) '')
         if [[ ${N_TYPE[$id]} == b ]]; then
             [[ ${EXP[$id]:-0} == 1 ]] && mark="▾" || mark="▸"; name="$name/"
@@ -1136,10 +1136,20 @@ __soul_ui_main() {
                 if [[ -n $id ]]; then
                     if [[ ${N_TYPE[$id]} == b ]]; then par=$id/; else par=${id%/*}/; [[ $par == "$id/" ]] && par=""; fi
                 fi
-                __soul_ui_prompt "new $([[ $k == a ]] && echo topic || echo branch) path" "$par"
-                if [[ -n $REPLY ]]; then
-                    local newid=${REPLY%/}
-                    __soul_ui_prompt "description" ""
+                local newid="" desc="" step=path kind; [[ $k == a ]] && kind=topic || kind=branch
+                while [[ $step != done && $step != cancel ]]; do
+                    if [[ $step == path ]]; then
+                        __soul_ui_prompt "new $kind path (< or empty cancels)" "${newid:-$par}"
+                        if [[ -z $REPLY || $REPLY == *"<" ]]; then step=cancel
+                        else newid=${REPLY%/}; step=desc; fi
+                    else
+                        __soul_ui_prompt "description for $newid (< goes back)" "$desc"
+                        if [[ $REPLY == *"<" ]]; then step=path
+                        else desc=$REPLY; step=done; fi
+                    fi
+                done
+                if [[ $step == done ]]; then
+                    REPLY=$desc
                     if [[ $k == a ]]; then out=$(__soul_cmd_add "$newid" -d "$REPLY" -b "TODO: write the rule." 2>&1 </dev/null)
                     else out=$(__soul_cmd_add "$newid" -d "$REPLY" -B 2>&1 </dev/null); fi
                     MSG=$(printf '%s' "$out" | tail -n1 | sed 's/\x1b\[[0-9;]*m//g')
