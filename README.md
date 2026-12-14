@@ -40,6 +40,26 @@ git extension remove       Uninstall extensions
 git extension self-update  Update the manager itself
 ```
 
+## Soul
+
+Commands to manage the rules tree for AI agents (full docs: [bashrc/soul.md](bashrc/soul.md)):
+
+```
+soul                  Interactive browser
+soul status           Active profile and linked providers
+soul tree [-e]        Print the tree (-e: enabled only)
+soul show <path>      Show a topic
+soul add <path>       Add a topic (-B for a branch)
+soul edit <path>      Edit a topic
+soul on|off <path>    Enable or disable
+soul prio <path> <n>  Set priority (0-100)
+soul mv|rm <path>     Move or remove
+soul profile list     List profiles (use, new, rm, show, edit)
+soul sync             Regenerate the file and every linked provider
+```
+
+The same commands are in `kai.yml` under the `Soul` folder.
+
 ## Structure
 
 ```
@@ -52,6 +72,8 @@ extensions/
 bashrc/
   nav                      Directory navigation helper (interactive picker: `nav`)
   README.md                nav documentation and install guide
+  can, trackr              Junk cleaner and Jira worklog (docs: can.md, trackr.md)
+  soul                     Tree of rules for AI agents: Kiro, Claude, OpenCode (docs: soul.md)
 ```
 
 See [bashrc/README.md](bashrc/README.md) for `nav`'s full command reference,

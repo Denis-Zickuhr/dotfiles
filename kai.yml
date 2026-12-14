@@ -101,6 +101,14 @@ commands:
     name: "Instalar trackr (~/.bashrc)"
     order: 10
     type: "command"
+  - cli_path: "local-soul"
+    command: "sed -i '\\|bashrc/soul|d' ~/.bashrc; echo 'source \"{{PROJECT_PATH}}/bashrc/soul\"' >> ~/.bashrc; echo \"soul instalado. Abra um novo terminal (ou: source ~/.bashrc).\""
+    description: "Instala o soul (árvore de regras para agentes de IA) sourçando no ~/.bashrc."
+    folder: "Instalar/Local"
+    icon: "brain"
+    name: "Instalar soul (~/.bashrc)"
+    order: 46
+    type: "command"
   - cli_path: "net-manager"
     command: "bash <(curl -fsSL https://raw.githubusercontent.com/{{GH_USER}}/{{GH_REPO}}/{{GH_BRANCH}}/installer)"
     folder: "Git"
@@ -168,6 +176,108 @@ commands:
     interactive_terminal: true
     name: "Instalar trackr (rede)"
     order: 16
+    type: "command"
+  - cli_path: "net-soul"
+    command: "curl -fsSL https://raw.githubusercontent.com/{{GH_USER}}/{{GH_REPO}}/{{GH_BRANCH}}/bashrc/soul -o ~/.soul.sh && sed -i '\\|source .*/\\.soul\\.sh|d' ~/.bashrc && echo 'source \"$HOME/.soul.sh\"' >> ~/.bashrc && echo \"soul instalado. Abra um novo terminal.\""
+    description: "Instala o soul (árvore de regras para agentes de IA) via rede, sourçando no ~/.bashrc."
+    folder: "Git"
+    icon: "brain"
+    name: "Instalar soul (rede)"
+    order: 47
+    type: "command"
+  - cli_path: "soul"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\""
+    folder: "Soul"
+    icon: "brain"
+    interactive_terminal: true
+    name: "soul — navegador interativo"
+    order: 50
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-status"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" status"
+    folder: "Soul"
+    icon: "info"
+    name: "soul status"
+    order: 51
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-tree"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" tree"
+    folder: "Soul"
+    icon: "list-tree"
+    name: "soul tree"
+    order: 52
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-sync"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" sync"
+    folder: "Soul"
+    icon: "refresh-cw"
+    name: "soul sync — gerar e aplicar"
+    order: 53
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-show"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" show {{TOPIC}}"
+    folder: "Soul"
+    icon: "eye"
+    name: "soul show — ver tópico"
+    order: 54
+    params:
+      - label: "Tópico"
+        name: "TOPIC"
+        required: true
+        type: "text"
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-edit"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" edit {{TOPIC}}"
+    folder: "Soul"
+    icon: "pencil"
+    interactive_terminal: true
+    name: "soul edit — editar tópico"
+    order: 55
+    params:
+      - label: "Tópico"
+        name: "TOPIC"
+        required: true
+        type: "text"
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-on"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" on {{TOPIC}}"
+    folder: "Soul"
+    icon: "toggle-right"
+    name: "soul on — ativar"
+    order: 56
+    params:
+      - label: "Tópico"
+        name: "TOPIC"
+        required: true
+        type: "text"
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-off"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" off {{TOPIC}}"
+    folder: "Soul"
+    icon: "toggle-left"
+    name: "soul off — desativar"
+    order: 57
+    params:
+      - label: "Tópico"
+        name: "TOPIC"
+        required: true
+        type: "text"
+    terminal_target: "@parent"
+    type: "command"
+  - cli_path: "soul-profile"
+    command: "bash \"{{PROJECT_PATH}}/bashrc/soul\" profile list"
+    folder: "Soul"
+    icon: "users"
+    name: "soul profile — listar perfis"
+    order: 58
+    terminal_target: "@parent"
     type: "command"
   - cli_path: "manager"
     command: "git extension"
